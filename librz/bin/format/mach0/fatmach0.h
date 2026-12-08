@@ -9,16 +9,16 @@
 
 struct rz_bin_fatmach0_obj_t {
 	const char *file;
-	int size;
-	int nfat_arch;
+	ut64 size;
+	ut32 nfat_arch;
 	struct fat_header hdr;
 	struct fat_arch *archs;
 	RzBuffer *b;
 };
 
 struct rz_bin_fatmach0_arch_t {
-	int size;
-	int offset;
+	ut32 size;
+	ut32 offset;
 	RzBuffer *b;
 	int last;
 };

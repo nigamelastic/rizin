@@ -8,7 +8,12 @@
 
 typedef struct {
 	RzBinFile *bf;
-	RzBinVirtualFile *vfile;
+	/**
+	 * The virtual file is looked up by name on each access, because it is owned
+	 * by the current RzBinObject of bf, which is replaced when switching between
+	 * the objects of a fat binary (and the vfile with it).
+	 */
+	char *vfile_name;
 	ut64 off;
 } VFileCtx;
 
@@ -34,6 +39,14 @@ static RzBinVirtualFile *find_vfile(RzBinFile *bf, const char *name) {
 	return NULL;
 }
 
+/**
+ * \brief Returns the buffer of the virtual file of the current object of ctx->bf, NULL if it does not exist anymore.
+ */
+static RzBuffer *vf_buf(VFileCtx *ctx) {
+	RzBinVirtualFile *vfile = find_vfile(ctx->bf, ctx->vfile_name);
+	return vfile ? vfile->buf : NULL;
+}
+
 static RzIODesc *vf_open(RzIO *io, const char *pathname, int rw, int mode) {
 	if (!vf_check(io, pathname, false)) {
 		return NULL;
@@ -56,8 +69,7 @@ static RzIODesc *vf_open(RzIO *io, const char *pathname, int rw, int mode) {
 		RZ_LOG_ERROR("No bin file for id %" PFMT32u " from URI \"%s\"\n", bfid, pathname);
 		goto beach;
 	}
-	RzBinVirtualFile *vfile = find_vfile(bf, filename);
-	if (!vfile) {
+	if (!find_vfile(bf, filename)) {
 		RZ_LOG_ERROR("No virtual file called \"%s\" for bin file id %" PFMT32u " from URI \"%s\"\n", filename, bfid, pathname);
 		goto beach;
 	}
@@ -66,10 +78,15 @@ static RzIODesc *vf_open(RzIO *io, const char *pathname, int rw, int mode) {
 		goto beach;
 	}
 	ctx->bf = bf;
-	ctx->vfile = vfile;
+	ctx->vfile_name = rz_str_dup(filename);
 	ctx->off = 0;
+	if (!ctx->vfile_name) {
+		free(ctx);
+		goto beach;
+	}
 	desc = rz_io_desc_new(io, &rz_core_io_plugin_vfile, pathname, rw, ctx);
 	if (!desc) {
+		free(ctx->vfile_name);
 		free(ctx);
 	}
 beach:
@@ -83,18 +100,21 @@ static int vf_write(RzIO *io, RzIODesc *fd, const ut8 *buf, size_t count) {
 		return -1;
 	}
 	VFileCtx *ctx = fd->data;
-	return rz_buf_write_at(ctx->vfile->buf, ctx->off, buf, count);
+	RzBuffer *vbuf = vf_buf(ctx);
+	return vbuf ? rz_buf_write_at(vbuf, ctx->off, buf, count) : -1;
 }
 
 static int vf_read(RzIO *io, RzIODesc *fd, ut8 *buf, size_t count) {
 	rz_return_val_if_fail(fd && fd->data, -1);
 	VFileCtx *ctx = fd->data;
-	return rz_buf_read_at(ctx->vfile->buf, ctx->off, buf, count);
+	RzBuffer *vbuf = vf_buf(ctx);
+	return vbuf ? rz_buf_read_at(vbuf, ctx->off, buf, count) : -1;
 }
 
 static int vf_close(RzIODesc *fd) {
 	rz_return_val_if_fail(fd && fd->data, -1);
 	VFileCtx *ctx = fd->data;
+	free(ctx->vfile_name);
 	free(ctx);
 	fd->data = NULL;
 	return 0;
@@ -112,9 +132,11 @@ static ut64 vf_lseek(struct rz_io_t *io, RzIODesc *fd, ut64 offset, int whence) 
 	case SEEK_CUR:
 		ctx->off += offset;
 		break;
-	case SEEK_END:
-		ctx->off = rz_buf_size(ctx->vfile->buf);
+	case SEEK_END: {
+		RzBuffer *vbuf = vf_buf(ctx);
+		ctx->off = vbuf ? rz_buf_size(vbuf) : 0;
 		break;
+	}
 	}
 	return ctx->off;
 }
@@ -122,7 +144,8 @@ static ut64 vf_lseek(struct rz_io_t *io, RzIODesc *fd, ut64 offset, int whence) 
 static bool vf_resize(RzIO *io, RzIODesc *fd, ut64 size) {
 	rz_return_val_if_fail(fd && fd->data, false);
 	VFileCtx *ctx = fd->data;
-	return rz_buf_resize(ctx->vfile->buf, size);
+	RzBuffer *vbuf = vf_buf(ctx);
+	return vbuf && rz_buf_resize(vbuf, size);
 }
 
 /**
@@ -156,7 +179,7 @@ RZ_API RzLibStruct rizin_plugin = {
 
 RZ_IPI void rz_core_vfile_bin_file_deleted(RzCore *core, RzBinFile *bf) {
 	// close all vfile descs that point into the binfile that is about to be closed
-	// This is strictly necessary because VFileCtx holds pointers into it!
+	// This is strictly necessary because VFileCtx holds a pointer to it!
 	RzList *descs = rz_id_storage_list(core->io->files);
 	if (!descs) {
 		return;

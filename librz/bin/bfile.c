@@ -127,12 +127,29 @@ RZ_API bool rz_bin_file_set_xtr_data_as_current_obj(
 	ut64 sz = data->size;
 
 	RzBinPlugin *plugin = get_plugin_from_buffer(bin, NULL, data->buf);
+	RzBinObject *old_o = bf->o;
+	RzBuffer *old_buf = bf->buf;
 	bf->buf = rz_buf_ref(data->buf);
 
 	RzBinObject *o = rz_bin_object_new(bf, plugin, opts, offset, sz);
 	if (!o) {
+		rz_buf_free(bf->buf);
+		bf->buf = old_buf;
 		return false;
 	}
+	// the new object replaces the previous one, which is owned by bf.
+	// the core vfile io plugin resolves the virtual files via bf->o on each
+	// access, thus no io desc keeps pointers into the old object.
+	if (old_o && old_o != o) {
+		// the plugin destroys the format data of bf->o, like in rz_bin_file_free
+		if (old_o->plugin && old_o->plugin->destroy) {
+			bf->o = old_o;
+			old_o->plugin->destroy(bf);
+			bf->o = o;
+		}
+		rz_bin_object_free(old_o);
+	}
+	rz_buf_free(old_buf);
 	// size is set here because the reported size of the object depends on
 	// if loaded from xtr plugin or partially read
 	if (!o->size) {

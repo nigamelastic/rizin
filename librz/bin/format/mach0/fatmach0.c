@@ -18,24 +18,21 @@ static int rz_bin_fatmach0_init(struct rz_bin_fatmach0_obj_t *bin) {
 	bin->hdr.magic = rz_read_be32(&hdrbytes[0]);
 	bin->hdr.nfat_arch = rz_read_be32(&hdrbytes[4]);
 	bin->nfat_arch = bin->hdr.nfat_arch;
-	if (sizeof(struct fat_header) + bin->nfat_arch * sizeof(struct fat_arch) > bin->size) {
+	if (sizeof(struct fat_header) + (ut64)bin->nfat_arch * sizeof(struct fat_arch) > bin->size) {
 		return false;
 	}
-	if (bin->hdr.magic != FAT_MAGIC || !bin->nfat_arch || bin->nfat_arch < 1) {
+	if (bin->hdr.magic != FAT_MAGIC || !bin->nfat_arch) {
 		RZ_LOG_ERROR("Invalid FAT_MAGIC\n");
 		return false;
 	}
 	size = bin->nfat_arch * sizeof(struct fat_arch);
-	if (size < bin->nfat_arch) {
-		return false;
-	}
 	if (!(bin->archs = malloc(size))) {
 		RZ_LOG_ERROR("Cannot allocate fat_arch with size %u bytes\n", size);
 		return false;
 	}
 	for (i = 0; i < bin->nfat_arch; i++) {
 		ut8 archbytes[sizeof(struct fat_arch)] = { 0 };
-		len = rz_buf_read_at(bin->b, 8 + i * sizeof(struct fat_arch), &archbytes[0], sizeof(struct fat_arch));
+		len = rz_buf_read_at(bin->b, sizeof(struct fat_header) + (ut64)i * sizeof(struct fat_arch), &archbytes[0], sizeof(struct fat_arch));
 		if (len != sizeof(struct fat_arch)) {
 			RZ_LOG_ERROR("Cannot read fat_arch\n");
 			RZ_FREE(bin->archs);
@@ -52,21 +49,21 @@ static int rz_bin_fatmach0_init(struct rz_bin_fatmach0_obj_t *bin) {
 }
 
 struct rz_bin_fatmach0_arch_t *rz_bin_fatmach0_extract(struct rz_bin_fatmach0_obj_t *bin, int idx, int *narch) {
-	if (!bin || (idx < 0) || (idx > bin->nfat_arch)) {
+	if (!bin || !bin->archs || idx < 0 || (ut32)idx >= bin->nfat_arch) {
 		return NULL;
 	}
 	if (bin->archs[idx].offset > bin->size ||
-		bin->archs[idx].offset + bin->archs[idx].size > bin->size) {
+		bin->archs[idx].size > bin->size - bin->archs[idx].offset) {
 		return NULL;
 	}
 	if (narch) {
-		*narch = bin->nfat_arch;
+		*narch = (int)RZ_MIN(bin->nfat_arch, (ut32)INT_MAX);
 	}
 	struct rz_bin_fatmach0_arch_t *ret = RZ_NEW0(struct rz_bin_fatmach0_arch_t);
 	if (ret) {
 		ret->size = bin->archs[idx].size;
 		if (!ret->size || ret->size > bin->size) {
-			eprintf("Skipping corrupted sub-bin %d arch %d\n", idx, bin->archs[idx].size);
+			RZ_LOG_ERROR("fatmach0: skipping corrupted sub-bin %d (size %" PFMT32u ")\n", idx, bin->archs[idx].size);
 			free(ret);
 			return NULL;
 		}
